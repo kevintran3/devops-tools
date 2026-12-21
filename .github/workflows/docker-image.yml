@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: read
+  # Required to upload Trivy SARIF results to the Security tab.
+  security-events: write
 
 jobs:
   build:
@@ -76,30 +78,32 @@ jobs:
           exit-code: '1'
 
       # Informational: full scan including Go binaries. Never blocks the build.
+      # Emits SARIF so findings appear in the Security tab, not just the log.
       - name: Trivy report (all types, advisory)
         if: always()
         uses: aquasecurity/trivy-action@v0.36.0
         continue-on-error: true
         with:
           image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
-          format: table
+          format: sarif
+          output: trivy-results.sarif
+          vuln-type: os,library
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '0'
 
-      # CycloneDX SBOM, uploaded as a build artifact.
+      - name: Upload Trivy SARIF to GitHub Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-image
+
+      # CycloneDX SBOM. This action uploads the artifact itself, so there is
+      # no separate upload step -- a second upload of the same name is a 409.
       - name: Generate SBOM (CycloneDX)
         uses: anchore/sbom-action@v0
         with:
           image: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
           format: cyclonedx-json
-          output-file: sbom.cyclonedx.json
           artifact-name: sbom
-
-      - name: Upload SBOM artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sbom
-          path: sbom.cyclonedx.json
-          if-no-files-found: ignore
