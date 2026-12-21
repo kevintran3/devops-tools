@@ -6,6 +6,12 @@ on:
     tags: ["*"]
   pull_request:
     branches: ["main"]
+  # Nightly rebuild picks up upstream security fixes without a commit.
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -19,9 +25,13 @@ jobs:
           images: |
             kevintran3/devops
           tags: |
-            type=schedule
+            # Version tags publish as "0.0.2" so the chart can pin an immutable tag.
             type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            # Nightly builds get a date-stamped tag.
+            type=schedule,format=nightly
             type=raw,value=latest,enable={{is_default_branch}}
+
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -30,7 +40,10 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Multi-arch goes to the registry: the daemon holds one arch, so it cannot load this.
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v5
         with:
           push: ${{ github.event_name != 'pull_request' }}
@@ -38,3 +51,55 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      # PRs are not pushed, so build single-platform and load it locally to scan.
+      - name: Build (PR only, local scan copy)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v5
+        with:
+          push: false
+          context: .
+          platforms: linux/amd64
+          tags: kevintran3/devops:pr-scan
+          load: true
+
+      # Blocking gate: OS packages only. These are fixable via apk upgrade.
+      # The Go binaries carry vendor CVEs that cannot be patched here.
+      - name: Trivy scan (OS packages, HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
+          format: table
+          vuln-type: os
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      # Informational: full scan including Go binaries. Never blocks the build.
+      - name: Trivy report (all types, advisory)
+        if: always()
+        uses: aquasecurity/trivy-action@0.28.0
+        continue-on-error: true
+        with:
+          image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '0'
+
+      # CycloneDX SBOM, uploaded as a build artifact.
+      - name: Generate SBOM (CycloneDX)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
+          format: cyclonedx-json
+          output-file: sbom.cyclonedx.json
+          artifact-name: sbom
+
+      - name: Upload SBOM artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cyclonedx.json
+          if-no-files-found: ignore

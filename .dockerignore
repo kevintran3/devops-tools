@@ -1,0 +1,4 @@
+# Keep the build context minimal: only the Dockerfile is needed to build the
+# image, so nothing else should be sent to the builder.
+*
+!Dockerfile
