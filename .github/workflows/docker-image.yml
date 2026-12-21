@@ -66,7 +66,7 @@ jobs:
       # Blocking gate: OS packages only. These are fixable via apk upgrade.
       # The Go binaries carry vendor CVEs that cannot be patched here.
       - name: Trivy scan (OS packages, HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
           format: table
@@ -78,7 +78,7 @@ jobs:
       # Informational: full scan including Go binaries. Never blocks the build.
       - name: Trivy report (all types, advisory)
         if: always()
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         continue-on-error: true
         with:
           image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
