@@ -67,10 +67,12 @@ jobs:
 
       # Blocking gate: OS packages only. These are fixable via apk upgrade.
       # The Go binaries carry vendor CVEs that cannot be patched here.
+      # Scan by digest: meta.outputs.tags is multi-line on schedule/tag runs,
+      # and trivy-action passes image-ref as a single argument, so it fails.
       - name: Trivy scan (OS packages, HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
+          image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || format('kevintran3/devops@{0}', steps.build.outputs.digest) }}
           format: table
           vuln-type: os
           severity: HIGH,CRITICAL
@@ -80,11 +82,12 @@ jobs:
       # Informational: full scan including Go binaries. Never blocks the build.
       # Emits SARIF so findings appear in the Security tab, not just the log.
       - name: Trivy report (all types, advisory)
+        id: report
         if: always()
         uses: aquasecurity/trivy-action@v0.36.0
         continue-on-error: true
         with:
-          image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
+          image-ref: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || format('kevintran3/devops@{0}', steps.build.outputs.digest) }}
           format: sarif
           output: trivy-results.sarif
           vuln-type: os,library
@@ -92,8 +95,10 @@ jobs:
           ignore-unfixed: true
           exit-code: '0'
 
+      # Only upload when the advisory scan produced the file: upload-sarif
+      # fails the job with "Path does not exist" if handed a missing file.
       - name: Upload Trivy SARIF to GitHub Security tab
-        if: always()
+        if: always() && steps.report.outcome == 'success'
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-results.sarif
@@ -102,8 +107,9 @@ jobs:
       # CycloneDX SBOM. This action uploads the artifact itself, so there is
       # no separate upload step -- a second upload of the same name is a 409.
       - name: Generate SBOM (CycloneDX)
+        if: always()
         uses: anchore/sbom-action@v0
         with:
-          image: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || steps.meta.outputs.tags }}
+          image: ${{ github.event_name == 'pull_request' && 'kevintran3/devops:pr-scan' || format('kevintran3/devops@{0}', steps.build.outputs.digest) }}
           format: cyclonedx-json
           artifact-name: sbom
